@@ -54,14 +54,27 @@ def compare(fp32_runs: list[dict], int8_runs: list[dict]) -> dict:
         for fp32, int8 in zip(fp32_runs, int8_runs)
     ]
     center = statistics.fmean(log_ratios)
-    standard_error = statistics.stdev(log_ratios) / len(log_ratios) ** 0.5
-    half_width = t_critical_95(len(log_ratios)) * standard_error
+    if len(log_ratios) > 1:
+        standard_error = statistics.stdev(log_ratios) / len(log_ratios) ** 0.5
+        half_width = t_critical_95(len(log_ratios)) * standard_error
+    else:
+        half_width = 0.0
     return {
         "definition": "FP32 run mean divided by matched INT8 run mean; values above one favor INT8",
         "replicate_speedups": [math.exp(value) for value in log_ratios],
         "geometric_mean_speedup": math.exp(center),
         "paired_log_t_95": [math.exp(center - half_width), math.exp(center + half_width)],
     }
+
+
+def active_power_scheme() -> str | None:
+    """Return the active Windows power scheme, or None where powercfg is unavailable."""
+    try:
+        return subprocess.run(
+            ["powercfg", "/getactivescheme"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+    except OSError:
+        return None
 
 
 def main() -> None:
@@ -179,6 +192,13 @@ def main() -> None:
             "order": "deterministically shuffled matched blocks; FP32/INT8 order alternates within blocks",
             "preprocessing_timed": False,
             "warmup_invocations_per_run": 50,
+            # Selection of the first replicate of the primary one-thread INT8
+            # configuration (seed 20260914, 500 images); later replicates use
+            # seed 20260914 + replicate. The container-native run uses this
+            # same selection, and scripts/verify_artifacts.py compares the two.
+            "input_selection_sha256": all_runs["int8_perchannel_xnnpack_t1_b1"][0].get(
+                "input_selection_sha256"
+            ),
             "confidence_interval": (
                 "two-sided 95% Student t interval across run means "
                 f"(df={args.replicates - 1})"
@@ -186,9 +206,7 @@ def main() -> None:
             "host_note": args.host_note,
             "logical_cpus": logical_cpus,
             "physical_cpu_ids_used": physical_cpu_ids,
-            "power_scheme": subprocess.run(
-                ["powercfg", "/getactivescheme"], capture_output=True, text=True, check=False
-            ).stdout.strip(),
+            "power_scheme": active_power_scheme(),
         },
         "configurations": summaries,
         "matched_speedups": {
